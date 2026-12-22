@@ -1,0 +1,7 @@
+{
+  "LoggerSettings": {
+    "AppName": "SportsGrow.WebApi",
+    "WriteToFile": false,
+    "StructuredConsoleLogging": true
+  }
+}

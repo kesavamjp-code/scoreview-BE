@@ -1,0 +1,8 @@
+{
+  "SwaggerSettings": {
+    "Enable": true,
+    "Title": "SportsGrow API - Cricket Tournament Management",
+    "Version": "1.0.0",
+    "Description": "SportsGrow .NET 10 WebAPI for Cricket Tournament Management, Live Scoring, Rankings, and Multitenancy."
+  }
+}
