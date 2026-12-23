@@ -2,6 +2,7 @@
 **/obj/
 **/Logs/
 **/Logs/*
+publish/
 .git/
 .gitignore
 .vs/
