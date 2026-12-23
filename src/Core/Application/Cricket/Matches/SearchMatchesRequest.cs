@@ -1,4 +1,7 @@
+using FSH.WebApi.Domain.Cricket.Masters;
 using FSH.WebApi.Domain.Cricket.Matches;
+using FSH.WebApi.Domain.Cricket.Teams;
+using FSH.WebApi.Domain.Cricket.Tournament;
 
 namespace FSH.WebApi.Application.Cricket.Matches;
 
@@ -56,10 +59,20 @@ public class SearchMatchesRequestHandler
     : IRequestHandler<SearchMatchesRequest, PaginationResponse<MatchDto>>
 {
     private readonly IReadRepository<Match> _repository;
+    private readonly IReadRepository<Tournament> _tournamentRepository;
+    private readonly IReadRepository<Team> _teamRepository;
+    private readonly IReadRepository<Ground> _groundRepository;
 
-    public SearchMatchesRequestHandler(IReadRepository<Match> repository)
+    public SearchMatchesRequestHandler(
+        IReadRepository<Match> repository,
+        IReadRepository<Tournament> tournamentRepository,
+        IReadRepository<Team> teamRepository,
+        IReadRepository<Ground> groundRepository)
     {
         _repository = repository;
+        _tournamentRepository = tournamentRepository;
+        _teamRepository = teamRepository;
+        _groundRepository = groundRepository;
     }
 
     public async Task<PaginationResponse<MatchDto>> Handle(
@@ -68,10 +81,33 @@ public class SearchMatchesRequestHandler
     {
         var spec = new SearchMatchesRequestSpec(request);
 
-        return await _repository.PaginatedListAsync(
+        var response = await _repository.PaginatedListAsync(
             spec,
             request.PageNumber,
             request.PageSize,
             cancellationToken);
+
+        if (response.Data.Count > 0)
+        {
+            var tournaments = (await _tournamentRepository.ListAsync(cancellationToken))
+                .Where(t => !t.Deleted)
+                .ToDictionary(t => t.Id, t => t.Name);
+            var teams = (await _teamRepository.ListAsync(cancellationToken))
+                .Where(t => !t.Deleted)
+                .ToDictionary(t => t.Id, t => t.Name);
+            var grounds = (await _groundRepository.ListAsync(cancellationToken))
+                .Where(g => !g.Deleted)
+                .ToDictionary(g => g.Id, g => g.Name);
+
+            foreach (var dto in response.Data)
+            {
+                dto.TournamentName = tournaments.TryGetValue(dto.TournamentId, out var tn) ? tn : string.Empty;
+                dto.TeamAName = teams.TryGetValue(dto.TeamAId, out var ta) ? ta : string.Empty;
+                dto.TeamBName = teams.TryGetValue(dto.TeamBId, out var tb) ? tb : string.Empty;
+                dto.GroundName = grounds.TryGetValue(dto.GroundId, out var gn) ? gn : string.Empty;
+            }
+        }
+
+        return response;
     }
 }

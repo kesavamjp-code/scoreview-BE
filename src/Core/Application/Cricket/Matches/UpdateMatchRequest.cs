@@ -29,10 +29,22 @@ public class UpdateMatchRequest : IRequest<Guid>
     public TimeSpan StartTime { get; set; }
 
     public int TotalOvers { get; set; }
+
+    public string? MatchStatus { get; set; }
 }
 
 public class UpdateMatchRequestValidator : CustomValidator<UpdateMatchRequest>
 {
+    private static readonly string[] AllowedStatuses =
+    {
+        "Scheduled",
+        "Upcoming",
+        "Live",
+        "Innings Break",
+        "Completed",
+        "Abandoned"
+    };
+
     public UpdateMatchRequestValidator()
     {
         RuleFor(m => m.Id).NotEmpty();
@@ -54,6 +66,10 @@ public class UpdateMatchRequestValidator : CustomValidator<UpdateMatchRequest>
         RuleFor(m => m.TotalOvers)
             .GreaterThan(0)
             .LessThanOrEqualTo(100);
+
+        RuleFor(m => m.MatchStatus)
+            .Must(status => string.IsNullOrWhiteSpace(status) || AllowedStatuses.Contains(status.Trim(), StringComparer.OrdinalIgnoreCase))
+            .WithMessage($"MatchStatus must be one of: {string.Join(", ", AllowedStatuses)}.");
     }
 }
 
@@ -126,8 +142,27 @@ public class UpdateMatchRequestHandler : IRequestHandler<UpdateMatchRequest, Gui
             request.TournamentGroupId,
             request.TournamentRoundId);
 
+        if (!string.IsNullOrWhiteSpace(request.MatchStatus))
+        {
+            match.UpdateStatus(NormalizeStatus(request.MatchStatus));
+        }
+
         await _repository.UpdateAsync(match, cancellationToken);
 
         return match.Id;
+    }
+
+    private static string NormalizeStatus(string status)
+    {
+        return status.Trim().ToLowerInvariant() switch
+        {
+            "scheduled" => "Scheduled",
+            "upcoming" => "Upcoming",
+            "live" => "Live",
+            "innings break" => "Innings Break",
+            "completed" => "Completed",
+            "abandoned" => "Abandoned",
+            _ => status.Trim()
+        };
     }
 }
