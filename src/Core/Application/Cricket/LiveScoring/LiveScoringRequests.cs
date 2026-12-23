@@ -1,3 +1,5 @@
+using System.Net;
+using FSH.WebApi.Domain.Cricket.Matches;
 using FSH.WebApi.Domain.Cricket.Players;
 using BallByBallEntity = FSH.WebApi.Domain.Cricket.BallByBall.BallByBall;
 using LiveMatchScoreEntity = FSH.WebApi.Domain.Cricket.LiveMatchScore.LiveMatchScore;
@@ -39,23 +41,38 @@ public class RecordBallRequestHandler : IRequestHandler<RecordBallRequest, Match
 {
     private readonly IRepositoryWithEvents<BallByBallEntity> _ballRepository;
     private readonly IRepositoryWithEvents<MatchCommentaryEntity> _commentaryRepository;
+    private readonly IReadRepository<Match> _matchRepository;
     private readonly IReadRepository<Player> _playerRepository;
     private readonly IMatchScoringService _scoringService;
 
     public RecordBallRequestHandler(
         IRepositoryWithEvents<BallByBallEntity> ballRepository,
         IRepositoryWithEvents<MatchCommentaryEntity> commentaryRepository,
+        IReadRepository<Match> matchRepository,
         IReadRepository<Player> playerRepository,
         IMatchScoringService scoringService)
     {
         _ballRepository = ballRepository;
         _commentaryRepository = commentaryRepository;
+        _matchRepository = matchRepository;
         _playerRepository = playerRepository;
         _scoringService = scoringService;
     }
 
     public async Task<MatchScoreboardDto> Handle(RecordBallRequest request, CancellationToken cancellationToken)
     {
+        var match = await _matchRepository.GetByIdAsync(request.MatchId, cancellationToken);
+        if (match is null || match.Deleted)
+        {
+            throw new NotFoundException($"Match {request.MatchId} not found.");
+        }
+
+        if (string.Equals(match.MatchStatus, "Completed", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(match.MatchStatus, "Abandoned", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new CustomException("Match is already completed/abandoned.", statusCode: HttpStatusCode.BadRequest);
+        }
+
         var players = (await _playerRepository.ListAsync(cancellationToken))
             .Where(p => !p.Deleted)
             .ToDictionary(p => p.Id, p => p.PlayerName);

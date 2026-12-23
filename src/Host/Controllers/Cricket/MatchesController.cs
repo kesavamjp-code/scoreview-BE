@@ -17,6 +17,12 @@ public class MatchesController : VersionedApiController
     public Task<MatchDto> GetAsync(Guid id)
         => Mediator.Send(new GetMatchRequest(id));
 
+    [HttpGet("{matchId:guid}/squads")]
+    [MustHavePermission(FSHAction.View, FSHResource.Matches)]
+    [OpenApiOperation("Get batting and bowling squads for a match (uses MatchPlayingXI if configured, otherwise falls back to TeamPlayers).", "")]
+    public Task<MatchSquadsDto> GetSquadsAsync(Guid matchId)
+        => Mediator.Send(new GetMatchSquadsRequest(matchId));
+
     [HttpPost]
     [MustHavePermission(FSHAction.Create, FSHResource.Matches)]
     [OpenApiOperation("Create a match.", "")]

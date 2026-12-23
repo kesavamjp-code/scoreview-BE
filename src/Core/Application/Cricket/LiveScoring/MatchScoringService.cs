@@ -133,7 +133,7 @@ public class MatchScoringService : IMatchScoringService
     private readonly IRepositoryWithEvents<PlayerMatchStatsEntity> _playerStatsRepository;
     private readonly IRepositoryWithEvents<TeamMatchStatsEntity> _teamStatsRepository;
     private readonly IReadRepository<MatchTossEntity> _tossRepository;
-    private readonly IReadRepository<MatchResultEntity> _resultRepository;
+    private readonly IRepositoryWithEvents<MatchResultEntity> _resultRepository;
     private readonly IReadRepository<MatchCommentaryEntity> _commentaryRepository;
     private readonly IReadRepository<MatchOfficialEntity> _officialRepository;
     private readonly IReadRepository<PlayerAwardEntity> _awardRepository;
@@ -151,7 +151,7 @@ public class MatchScoringService : IMatchScoringService
         IRepositoryWithEvents<PlayerMatchStatsEntity> playerStatsRepository,
         IRepositoryWithEvents<TeamMatchStatsEntity> teamStatsRepository,
         IReadRepository<MatchTossEntity> tossRepository,
-        IReadRepository<MatchResultEntity> resultRepository,
+        IRepositoryWithEvents<MatchResultEntity> resultRepository,
         IReadRepository<MatchCommentaryEntity> commentaryRepository,
         IReadRepository<MatchOfficialEntity> officialRepository,
         IReadRepository<PlayerAwardEntity> awardRepository,
@@ -229,6 +229,7 @@ public class MatchScoringService : IMatchScoringService
             .ToList();
 
         var inningsTotals = new Dictionary<int, (int Runs, int Wickets, int LegalBalls, decimal Overs, int Extras, Guid BattingTeamId, Guid BowlingTeamId, bool IsCompleted)>();
+        int? firstInningsTarget = null;
 
         foreach (int inningsNumber in inningsNumbers)
         {
@@ -254,14 +255,21 @@ public class MatchScoringService : IMatchScoringService
             int dotBalls = innBalls.Count(b => b.RunsScored == 0 && b.ExtraRuns == 0 && !CricketScoringMath.IsIllegalDelivery(b.ExtraType));
             decimal runRate = CricketScoringMath.CalculateRunRate(runs, legalBalls, ballsPerOver);
 
-            bool isCompleted = (innEntity?.IsCompleted ?? false) || wickets >= 10 || legalBalls >= totalMatchBalls;
+            bool targetReached = inningsNumber == 2 && firstInningsTarget.HasValue && runs >= firstInningsTarget.Value;
+            bool isCompleted = wickets >= 10 || legalBalls >= totalMatchBalls || targetReached;
+
+            if (inningsNumber == 1)
+            {
+                firstInningsTarget = runs + 1;
+            }
+
             if (innEntity is null)
             {
                 innEntity = new MatchInningsEntity(matchId, inningsNumber, battingTeamId, bowlingTeamId, runs, wickets, overs, isCompleted);
                 await _inningsRepository.AddAsync(innEntity, cancellationToken);
                 existingInnings.Add(innEntity);
             }
-            else if (innBalls.Count > 0)
+            else if (innBalls.Count > 0 || innEntity.IsCompleted != isCompleted)
             {
                 innEntity.Update(inningsNumber, battingTeamId, bowlingTeamId, runs, wickets, overs, isCompleted);
                 await _inningsRepository.UpdateAsync(innEntity, cancellationToken);
@@ -290,18 +298,77 @@ public class MatchScoringService : IMatchScoringService
         // Recalculate match player ranking points automatically after every score update
         await _rankingService.RecalculateMatchAsync(match.Id, cancellationToken);
 
-        // Update Match status to Live if balls exist and not already Completed
+        // Auto-update MatchStatus and MatchResult based on innings completion
         var result = (await _resultRepository.ListAsync(cancellationToken))
             .FirstOrDefault(r => !r.Deleted && r.MatchId == matchId);
-        if (result is not null && match.MatchStatus != "Completed")
+
+        bool isAbandoned = string.Equals(match.MatchStatus, "Abandoned", StringComparison.OrdinalIgnoreCase);
+        bool hasFirst = inningsTotals.TryGetValue(1, out var inn1Total);
+        bool hasSecond = inningsTotals.TryGetValue(2, out var inn2Total);
+        bool secondHasActivity = hasSecond && (inn2Total.LegalBalls > 0 || inn2Total.Runs > 0 || inn2Total.Wickets > 0);
+
+        if (!isAbandoned)
         {
-            match.UpdateStatus("Completed");
-            await _matchRepository.UpdateAsync(match, cancellationToken);
-        }
-        else if (balls.Count > 0 && string.Equals(match.MatchStatus, "Scheduled", StringComparison.OrdinalIgnoreCase))
-        {
-            match.UpdateStatus("Live");
-            await _matchRepository.UpdateAsync(match, cancellationToken);
+            if (result is not null)
+            {
+                if (!string.Equals(match.MatchStatus, "Completed", StringComparison.OrdinalIgnoreCase))
+                {
+                    match.UpdateStatus("Completed");
+                    await _matchRepository.UpdateAsync(match, cancellationToken);
+                }
+            }
+            else if (hasFirst && hasSecond && inn2Total.IsCompleted)
+            {
+                var teams = (await _teamRepository.ListAsync(cancellationToken))
+                    .Where(t => !t.Deleted)
+                    .ToDictionary(t => t.Id, t => t.Name);
+                string TeamNameOf(Guid id) => teams.TryGetValue(id, out var n) ? n : "Team";
+
+                Guid? winnerTeamId = null;
+                int? winByRuns = null;
+                int? winByWickets = null;
+                string resultType;
+                string resultDescription;
+
+                if (inn2Total.Runs > inn1Total.Runs)
+                {
+                    winnerTeamId = inn2Total.BattingTeamId;
+                    winByWickets = Math.Max(1, 10 - inn2Total.Wickets);
+                    resultType = "Win";
+                    resultDescription = $"{TeamNameOf(inn2Total.BattingTeamId)} won by {winByWickets} wicket{(winByWickets == 1 ? string.Empty : "s")}";
+                }
+                else if (inn2Total.Runs < inn1Total.Runs)
+                {
+                    winnerTeamId = inn1Total.BattingTeamId;
+                    winByRuns = inn1Total.Runs - inn2Total.Runs;
+                    resultType = "Win";
+                    resultDescription = $"{TeamNameOf(inn1Total.BattingTeamId)} won by {winByRuns} run{(winByRuns == 1 ? string.Empty : "s")}";
+                }
+                else
+                {
+                    resultType = "Tie";
+                    resultDescription = "Match Tied";
+                }
+
+                result = new MatchResultEntity(matchId, winnerTeamId, resultType, winByRuns, winByWickets, resultDescription);
+                await _resultRepository.AddAsync(result, cancellationToken);
+
+                match.UpdateStatus("Completed");
+                await _matchRepository.UpdateAsync(match, cancellationToken);
+            }
+            else if (hasFirst && inn1Total.IsCompleted && !secondHasActivity)
+            {
+                if (!string.Equals(match.MatchStatus, "Innings Break", StringComparison.OrdinalIgnoreCase))
+                {
+                    match.UpdateStatus("Innings Break");
+                    await _matchRepository.UpdateAsync(match, cancellationToken);
+                }
+            }
+            else if (balls.Count > 0 && !string.Equals(match.MatchStatus, "Live", StringComparison.OrdinalIgnoreCase))
+            {
+                match.UpdateStatus("Live");
+                await _matchRepository.UpdateAsync(match, cancellationToken);
+            }
         }
 
         // Determine current live innings & snapshot
@@ -324,6 +391,12 @@ public class MatchScoringService : IMatchScoringService
                 ? CricketScoringMath.CalculateRunRate(requiredRuns.Value, remainingBalls.Value, ballsPerOver)
                 : 0m;
         }
+        else if (currentInnings == 1 && hasFirst && inn1Total.IsCompleted)
+        {
+            targetRuns = inn1Total.Runs + 1;
+            requiredRuns = targetRuns;
+            remainingBalls = totalMatchBalls;
+        }
 
         decimal crr = CricketScoringMath.CalculateRunRate(current.Runs, current.LegalBalls, ballsPerOver);
         var recentBallTokens = currentInningsBalls.TakeLast(12).Select(CricketScoringMath.ToBallToken).ToList();
@@ -335,9 +408,12 @@ public class MatchScoringService : IMatchScoringService
         var existingSnapshot = (await _liveScoreRepository.ListAsync(cancellationToken))
             .FirstOrDefault(l => !l.Deleted && l.MatchId == matchId);
 
-        Guid? effectiveStriker = strikerPlayerId ?? lastBall?.BatsmanId ?? existingSnapshot?.StrikerPlayerId;
-        Guid? effectiveNonStriker = nonStrikerPlayerId ?? existingSnapshot?.NonStrikerPlayerId;
-        Guid? effectiveBowler = currentBowlerId ?? lastBall?.BowlerId ?? existingSnapshot?.CurrentBowlerId;
+        bool isMatchFinished = string.Equals(match.MatchStatus, "Completed", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(match.MatchStatus, "Abandoned", StringComparison.OrdinalIgnoreCase);
+
+        Guid? effectiveStriker = isMatchFinished ? null : (strikerPlayerId ?? lastBall?.BatsmanId ?? existingSnapshot?.StrikerPlayerId);
+        Guid? effectiveNonStriker = isMatchFinished ? null : (nonStrikerPlayerId ?? existingSnapshot?.NonStrikerPlayerId);
+        Guid? effectiveBowler = isMatchFinished ? null : (currentBowlerId ?? lastBall?.BowlerId ?? existingSnapshot?.CurrentBowlerId);
 
         if (existingSnapshot is null)
         {
@@ -660,6 +736,9 @@ public class MatchScoringService : IMatchScoringService
                     ? $"{TeamName(result.WinnerTeamId.Value)} won ({result.ResultType})"
                     : result.ResultType));
 
+        bool isFinished = string.Equals(match.MatchStatus, "Completed", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(match.MatchStatus, "Abandoned", StringComparison.OrdinalIgnoreCase);
+
         return new MatchScoreboardDto
         {
             MatchId = match.Id,
@@ -694,9 +773,9 @@ public class MatchScoringService : IMatchScoringService
             ExtrasTotal = live?.ExtrasTotal ?? 0,
             LastBallSummary = live?.LastBallSummary,
             RecentBalls = recentBalls,
-            Striker = ToPlayerDto(live?.StrikerPlayerId),
-            NonStriker = ToPlayerDto(live?.NonStrikerPlayerId),
-            CurrentBowler = ToPlayerDto(live?.CurrentBowlerId),
+            Striker = isFinished ? null : ToPlayerDto(live?.StrikerPlayerId),
+            NonStriker = isFinished ? null : ToPlayerDto(live?.NonStrikerPlayerId),
+            CurrentBowler = isFinished ? null : ToPlayerDto(live?.CurrentBowlerId),
             Innings = inningsList.Select(i =>
             {
                 var ts = teamStats.FirstOrDefault(t => t.InningsNumber == i.InningsNumber);

@@ -1,4 +1,6 @@
+using FSH.WebApi.Domain.Cricket.Players;
 using FSH.WebApi.Domain.Cricket.TeamPlayers;
+using FSH.WebApi.Domain.Cricket.Teams;
 
 namespace FSH.WebApi.Application.Cricket.TeamPlayers;
 
@@ -48,10 +50,17 @@ public class SearchTeamPlayersRequestHandler
     : IRequestHandler<SearchTeamPlayersRequest, PaginationResponse<TeamPlayerDto>>
 {
     private readonly IReadRepository<TeamPlayer> _repository;
+    private readonly IReadRepository<Team> _teamRepository;
+    private readonly IReadRepository<Player> _playerRepository;
 
-    public SearchTeamPlayersRequestHandler(IReadRepository<TeamPlayer> repository)
+    public SearchTeamPlayersRequestHandler(
+        IReadRepository<TeamPlayer> repository,
+        IReadRepository<Team> teamRepository,
+        IReadRepository<Player> playerRepository)
     {
         _repository = repository;
+        _teamRepository = teamRepository;
+        _playerRepository = playerRepository;
     }
 
     public async Task<PaginationResponse<TeamPlayerDto>> Handle(
@@ -60,10 +69,37 @@ public class SearchTeamPlayersRequestHandler
     {
         var spec = new SearchTeamPlayersRequestSpec(request);
 
-        return await _repository.PaginatedListAsync(
+        var response = await _repository.PaginatedListAsync(
             spec,
             request.PageNumber,
             request.PageSize,
             cancellationToken);
+
+        if (response.Data.Count > 0)
+        {
+            var teams = (await _teamRepository.ListAsync(cancellationToken))
+                .Where(t => !t.Deleted)
+                .ToDictionary(t => t.Id, t => t.Name);
+            var players = (await _playerRepository.ListAsync(cancellationToken))
+                .Where(p => !p.Deleted)
+                .ToDictionary(p => p.Id);
+
+            foreach (var dto in response.Data)
+            {
+                if (teams.TryGetValue(dto.TeamId, out var teamName))
+                {
+                    dto.TeamName = teamName;
+                }
+
+                if (players.TryGetValue(dto.PlayerId, out var player))
+                {
+                    dto.PlayerName = player.PlayerName;
+                    dto.PlayerShortName = player.ShortName;
+                    dto.PlayerProfileImage = player.ProfileImage;
+                }
+            }
+        }
+
+        return response;
     }
 }
