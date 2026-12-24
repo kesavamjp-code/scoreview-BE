@@ -202,6 +202,8 @@ namespace Migrators.PostgreSQL.Migrations.Application
 
                     b.HasKey("Id");
 
+                    b.HasIndex("MatchId", "InningsNumber", "Deleted");
+
                     b.HasIndex("MatchId", "InningsNumber", "OverNumber", "BallNumber");
 
                     b.ToTable("BallByBall", "Catalog");
@@ -1582,6 +1584,8 @@ namespace Migrators.PostgreSQL.Migrations.Application
 
                     b.HasIndex("MatchId", "InningsNumber");
 
+                    b.HasIndex("MatchId", "InningsNumber", "Deleted");
+
                     b.ToTable("MatchInnings", "Catalog");
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
@@ -2274,6 +2278,8 @@ namespace Migrators.PostgreSQL.Migrations.Application
                     b.HasIndex("MatchId", "PlayerId");
 
                     b.HasIndex("TournamentId", "PlayerId");
+
+                    b.HasIndex("MatchId", "PlayerId", "Deleted");
 
                     b.ToTable("PlayerMatchStatistics", "Catalog");
 
