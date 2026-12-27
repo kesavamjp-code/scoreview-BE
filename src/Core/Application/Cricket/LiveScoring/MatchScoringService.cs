@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using FSH.WebApi.Application.Common.Notifications;
 using FSH.WebApi.Application.Cricket.Rankings;
 using FSH.WebApi.Domain.Cricket.Matches;
 using FSH.WebApi.Domain.Cricket.Players;
@@ -141,6 +142,7 @@ public class MatchScoringService : IMatchScoringService
     private readonly IReadRepository<PlayerAwardEntity> _awardRepository;
     private readonly ILiveScoreBroadcaster _broadcaster;
     private readonly ICricketRankingService _rankingService;
+    private readonly IWhatsAppNotificationService _whatsAppService;
     private readonly ILogger<MatchScoringService> _logger;
 
     public MatchScoringService(
@@ -160,6 +162,7 @@ public class MatchScoringService : IMatchScoringService
         IReadRepository<PlayerAwardEntity> awardRepository,
         ILiveScoreBroadcaster broadcaster,
         ICricketRankingService rankingService,
+        IWhatsAppNotificationService whatsAppService,
         ILogger<MatchScoringService> logger)
     {
         _matchRepository = matchRepository;
@@ -178,6 +181,7 @@ public class MatchScoringService : IMatchScoringService
         _awardRepository = awardRepository;
         _broadcaster = broadcaster;
         _rankingService = rankingService;
+        _whatsAppService = whatsAppService;
         _logger = logger;
     }
 
@@ -305,6 +309,9 @@ public class MatchScoringService : IMatchScoringService
         bool secondHasActivity = hasSecond && (inn2Total.LegalBalls > 0 || inn2Total.Runs > 0 || inn2Total.Wickets > 0);
         bool shouldRecalculateRankings = false;
 
+        string? whatsAppEventTitle = null;
+        string? whatsAppEventMessage = null;
+
         if (!isAbandoned)
         {
             if (result is not null)
@@ -314,6 +321,8 @@ public class MatchScoringService : IMatchScoringService
                     match.UpdateStatus("Completed");
                     await _matchRepository.UpdateAsync(match, cancellationToken);
                     shouldRecalculateRankings = true;
+                    whatsAppEventTitle = "Match Completed";
+                    whatsAppEventMessage = result.ResultDescription ?? $"Final result: {result.ResultType}";
                 }
             }
             else if (hasFirst && hasSecond && inn2Total.IsCompleted)
@@ -354,6 +363,8 @@ public class MatchScoringService : IMatchScoringService
                 match.UpdateStatus("Completed");
                 await _matchRepository.UpdateAsync(match, cancellationToken);
                 shouldRecalculateRankings = true;
+                whatsAppEventTitle = "Match Completed";
+                whatsAppEventMessage = $"{resultDescription}. Final: {TeamNameOf(inn1Total.BattingTeamId)} {inn1Total.Runs}/{inn1Total.Wickets} vs {TeamNameOf(inn2Total.BattingTeamId)} {inn2Total.Runs}/{inn2Total.Wickets}.";
             }
             else if (hasFirst && inn1Total.IsCompleted && !secondHasActivity)
             {
@@ -362,13 +373,28 @@ public class MatchScoringService : IMatchScoringService
                     match.UpdateStatus("Innings Break");
                     await _matchRepository.UpdateAsync(match, cancellationToken);
                     shouldRecalculateRankings = true;
+
+                    var teams = (await _teamRepository.ListAsync(new TeamsByIdsSpec(new[] { inn1Total.BattingTeamId, inn1Total.BowlingTeamId }), cancellationToken))
+                        .ToDictionary(t => t.Id, t => t.Name);
+                    string batTeam = teams.TryGetValue(inn1Total.BattingTeamId, out var bt) ? bt : "Team 1";
+                    string chaseTeam = teams.TryGetValue(inn1Total.BowlingTeamId, out var ct) ? ct : "Team 2";
+                    int target = inn1Total.Runs + 1;
+                    whatsAppEventTitle = "Innings Break";
+                    whatsAppEventMessage = $"{batTeam} scored {inn1Total.Runs}/{inn1Total.Wickets} ({inn1Total.Overs} ov). {chaseTeam} needs {target} runs in {totalMatchBalls} balls to win.";
                 }
             }
             else if (balls.Count > 0 && !string.Equals(match.MatchStatus, "Live", StringComparison.OrdinalIgnoreCase))
             {
                 match.UpdateStatus("Live");
                 await _matchRepository.UpdateAsync(match, cancellationToken);
+                whatsAppEventTitle = "Match Started";
+                whatsAppEventMessage = "Live match action is underway! Follow ball-by-ball updates on ScoreView.";
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(whatsAppEventMessage))
+        {
+            await _whatsAppService.SendMatchEventToOptInUsersAsync(whatsAppEventTitle ?? "Match Update", whatsAppEventMessage, cancellationToken);
         }
 
         // Recalculate match player ranking points only on innings break / match completion
